@@ -3386,22 +3386,34 @@
 
     async function loadTurnServers() {
       if (turnLoaded) return;
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 3500);
+      const fallbackServers = [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun.cloudflare.com:3478' }
+      ];
+      async function fetchWithTimeout(url, ms) {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), ms);
+        try {
+          const r = await fetch(url, { signal: ctrl.signal });
+          if (!r.ok) throw new Error('bad status');
+          const d = await r.json();
+          if (Array.isArray(d.iceServers) && d.iceServers.length > 0 && d.iceServers.some(s => String(s.urls).includes('turn:'))) {
+            return d.iceServers;
+          }
+          throw new Error('no turn');
+        } finally { clearTimeout(t); }
+      }
       try {
-        // Запрашиваем свежие ключи Cloudflare TURN напрямую со своего сервера (без зависимости от pages.dev)
-        const res = await fetch(`${apiBase()}/api/turn`, { signal: ctrl.signal });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
-          ICE_CONFIG = {
-            iceCandidatePoolSize: 10,
-            iceServers: data.iceServers
-          };
-          turnLoaded = true;
-        }
-      } catch (e) {} finally {
-        clearTimeout(timer);
+        // Гонка: берём первый же быстрый ответ (Cloudflare Pages Worker ИЛИ свой сервер) с жёстким таймаутом 2.5 сек
+        const servers = await Promise.any([
+          fetchWithTimeout('https://dark-chat.pages.dev/api/turn', 2500),
+          fetchWithTimeout(`${apiBase()}/api/turn`, 2500)
+        ]);
+        ICE_CONFIG = { iceCandidatePoolSize: 10, iceServers: servers };
+        turnLoaded = true;
+      } catch (e) {
+        ICE_CONFIG = { iceCandidatePoolSize: 10, iceServers: fallbackServers };
       }
     }
 
@@ -4515,6 +4527,6 @@
       }
     }
   </script>
-<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a64d3f7c6ed2ec5a',t:'MTc5NjQxMjg2MA=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a64d3f7c6ed2ec5a',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
-</body>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a64d43baa944ec5a',t:'MTc5NjQxMzAzNA=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a64d43baa944ec5a',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
 </html>
