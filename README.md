@@ -28,17 +28,14 @@ GitHub не даёт включить Pages через API из песочниц
 5. Подожди 1–2 минуты и открой
    https://dolzhenkopetr-a11y.github.io/darklens/
 
-Альтернатива — GitHub Actions: в этом репозитории лежит
-`.github/workflows/pages.yml`. После мержа PR в `main` и выбора
-**Settings → Pages → Source: GitHub Actions** сайт будет
-публиковаться автоматически при каждом пуше в `main`.
+Способ «Deploy from a branch» обновляет сайт автоматически
+при каждом пуше в `main` — больше ничего настраивать не нужно.
 
 ## 📁 Структура
 
 ```
 index.html   — весь сайт (HTML + CSS + JS в одном файле)
 .nojekyll    — отключает Jekyll, чтобы GitHub Pages отдавал файлы как есть
-.github/workflows/pages.yml — автодеплой через Actions (опционально)
 ```
 
 ## 🔧 Локальный запуск
