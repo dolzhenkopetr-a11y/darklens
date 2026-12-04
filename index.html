@@ -3515,10 +3515,28 @@
           notifyMediaState();
         } else if (pc.connectionState === 'connecting') {
           st.textContent = 'Подключение...';
+        } else if (pc.connectionState === 'disconnected') {
+          st.textContent = 'Собеседник отключился...';
+          setTimeout(() => { if (pc && pc.connectionState === 'disconnected') endCall(false); }, 5000);
         } else if (['failed', 'closed'].includes(pc.connectionState)) {
           endCall(false);
         }
       };
+    }
+
+    async function getSafeAudioStream() {
+      const ns = localStorage.getItem('dc_ns') !== '0';
+      const ec = localStorage.getItem('dc_ec') !== '0';
+      if (selectedMic) {
+        try {
+          return await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: selectedMic }, noiseSuppression: ns, echoCancellation: ec }, video: false });
+        } catch (e) {}
+      }
+      try {
+        return await navigator.mediaDevices.getUserMedia({ audio: { noiseSuppression: ns, echoCancellation: ec }, video: false });
+      } catch (e) {
+        return await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      }
     }
 
     async function startCall(withVideo) {
@@ -3528,14 +3546,14 @@
         alert('Нельзя позвонить заблокированному пользователю');
         return;
       }
+      callPeer = partner.username;
+      callPeerAvatar = partner.avatar || null;
+      isCamOn = withVideo; isMuted = false; isScreenSharing = false; iceCandidateQueue = [];
+      openCallUI(callPeer, callPeerAvatar, 'Подготовка микрофона...');
       try {
+        localAudioStream = await getSafeAudioStream();
+        document.getElementById('call-status').textContent = 'Подключение к серверу...';
         await loadTurnServers();
-        callPeer = partner.username;
-        callPeerAvatar = partner.avatar || null;
-        isCamOn = withVideo; isMuted = false; isScreenSharing = false; iceCandidateQueue = [];
-
-        const audioConstraint = selectedMic ? { deviceId: { exact: selectedMic } } : true;
-        localAudioStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint, video: false });
 
         createPeerConnection(callPeer);
         audioSender = pc.addTrack(localAudioStream.getAudioTracks()[0], localAudioStream);
@@ -3545,7 +3563,7 @@
 
         if (withVideo) {
           const videoConstraint = selectedCam ? { deviceId: { exact: selectedCam } } : true;
-          localVideoStream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
+          localVideoStream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false }).catch(() => navigator.mediaDevices.getUserMedia({ video: true, audio: false }));
           await videoSender.replaceTrack(localVideoStream.getVideoTracks()[0]);
           updateLocalPreview(localVideoStream);
         } else {
@@ -3556,11 +3574,11 @@
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
         ws.send(JSON.stringify({ type: 'call_offer', to: callPeer, offer, video: withVideo }));
-        openCallUI(callPeer, callPeerAvatar, 'Вызов...');
+        document.getElementById('call-status').textContent = 'Вызов...';
         startRingtone(false);
       } catch (err) {
-        alert('Нет доступа к микрофону/камере: ' + err.message);
-        endCall(false);
+        document.getElementById('call-status').textContent = 'Ошибка: ' + (err.message || err);
+        setTimeout(() => endCall(false), 3000);
       }
     }
 
@@ -3571,13 +3589,14 @@
       const { from, fromAvatar, offer, video } = pendingOffer;
       pendingOffer = null;
 
-      try {
-        await loadTurnServers();
-        callPeer = from; callPeerAvatar = fromAvatar || null;
-        isCamOn = !!video; isMuted = false; isScreenSharing = false;
+      callPeer = from; callPeerAvatar = fromAvatar || null;
+      isCamOn = !!video; isMuted = false; isScreenSharing = false;
+      openCallUI(callPeer, callPeerAvatar, 'Подготовка микрофона...');
 
-        const audioConstraint = selectedMic ? { deviceId: { exact: selectedMic } } : true;
-        localAudioStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint, video: false });
+      try {
+        localAudioStream = await getSafeAudioStream();
+        document.getElementById('call-status').textContent = 'Подключение...';
+        await loadTurnServers();
 
         createPeerConnection(callPeer);
         await pc.setRemoteDescription(new RTCSessionDescription(offer));
@@ -3604,7 +3623,7 @@
         if (isCamOn) {
           try {
             const videoConstraint = selectedCam ? { deviceId: { exact: selectedCam } } : true;
-            localVideoStream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
+            localVideoStream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false }).catch(() => navigator.mediaDevices.getUserMedia({ video: true, audio: false }));
             await videoSender.replaceTrack(localVideoStream.getVideoTracks()[0]);
             updateLocalPreview(localVideoStream);
           } catch (e) { isCamOn = false; updateLocalPreview(null); }
@@ -3616,10 +3635,10 @@
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         ws.send(JSON.stringify({ type: 'call_answer', to: callPeer, answer }));
-        openCallUI(callPeer, callPeerAvatar, 'Подключение...');
+        document.getElementById('call-status').textContent = 'Соединение...';
       } catch (err) {
-        alert('Ошибка при принятии звонка: ' + err.message);
-        endCall(true);
+        document.getElementById('call-status').textContent = 'Ошибка: ' + (err.message || err);
+        setTimeout(() => endCall(true), 3000);
       }
     }
 
@@ -3943,21 +3962,34 @@
       return entry;
     }
 
-    // ==================== WEBSOCKET ====================
+    // ==================== WEBSOCKET (БЫСТРЫЙ PING/PONG WATCHDOG) ====================
     let wsHeartbeat = null;
+    let wsPongTimeout = null;
 
     function connectWS() {
       clearInterval(wsHeartbeat);
+      clearTimeout(wsPongTimeout);
       ws = new WebSocket(wsUrl());
 
       ws.onopen = () => {
         wsHeartbeat = setInterval(() => {
-          if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping' }));
-        }, 30000);
+          if (ws && ws.readyState === 1) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+            clearTimeout(wsPongTimeout);
+            wsPongTimeout = setTimeout(() => {
+              // Соединение зависло (зомби-сокет) — мгновенно переподключаемся!
+              try { ws.close(); } catch (e) {}
+            }, 4000);
+          }
+        }, 10000);
       };
 
       ws.onmessage = async (event) => {
         const data = JSON.parse(event.data);
+        if (data.type === 'pong') {
+          clearTimeout(wsPongTimeout);
+          return;
+        }
 
         if (data.type === 'online_update') {
           onlineUsers = new Set(data.online);
@@ -4212,7 +4244,8 @@
 
       ws.onclose = () => {
         clearInterval(wsHeartbeat);
-        setTimeout(() => { if (token) connectWS(); }, 3000);
+        clearTimeout(wsPongTimeout);
+        setTimeout(() => { if (token) connectWS(); }, 1000);
       };
     }
 
@@ -4482,6 +4515,6 @@
       }
     }
   </script>
-<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
-<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a64d35783de9ec5a',t:'MTc5NjQxMjQ1MA=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a64d35783de9ec5a',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a64d3f7c6ed2ec5a',t:'MTc5NjQxMjg2MA=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a64d3f7c6ed2ec5a',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
+</body>
 </html>
