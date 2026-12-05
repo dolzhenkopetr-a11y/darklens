@@ -3996,9 +3996,9 @@
             return;
           }
           pendingWsCall = { from: data.from, fromAvatar: data.fromAvatar || null };
-          renderAvatar(document.getElementById('inc-avatar'), data.from, data.fromAvatar);
-          document.getElementById('inc-name').textContent = '@' + data.from;
-          document.getElementById('inc-type').textContent = 'Входящий голосовой звонок...';
+          renderAvatar(document.getElementById('incoming-avatar'), data.from, data.fromAvatar);
+          document.getElementById('incoming-caller').textContent = '@' + data.from;
+          document.getElementById('incoming-type').textContent = 'Входящий голосовой звонок...';
           document.getElementById('incoming-call-modal').classList.add('open');
           startRingtone(true);
           return;
@@ -4650,7 +4650,7 @@
       if (wsCallProc) { try { wsCallProc.disconnect(); } catch (e) {} wsCallProc = null; }
       if (wsCallStream) { wsCallStream.getTracks().forEach(t => t.stop()); wsCallStream = null; }
       if (wsCallCtx) { try { wsCallCtx.close(); } catch (e) {} wsCallCtx = null; }
-      document.getElementById('call-modal').classList.remove('open');
+      document.getElementById('call-overlay').classList.remove('open');
     }
 
     // Перехватываем startCall(false) / acceptCall / rejectCall / endCall для мгновенных голосовых звонков через server.js
