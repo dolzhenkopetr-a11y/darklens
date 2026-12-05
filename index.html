@@ -3561,10 +3561,11 @@
       callPeer = partner.username;
       callPeerAvatar = partner.avatar || null;
       isCamOn = withVideo; isMuted = false; isScreenSharing = false; iceCandidateQueue = [];
-      openCallUI(callPeer, callPeerAvatar, 'Вызов...');
+      openCallUI(callPeer, callPeerAvatar, 'Подготовка микрофона...');
       try {
         localAudioStream = await getSafeAudioStream();
-        loadTurnServers(); // в фоне, не блокирует звонок — точно как в группе!
+        document.getElementById('call-status').textContent = 'Подключение к серверу...';
+        await loadTurnServers();
 
         createPeerConnection(callPeer);
         audioSender = pc.addTrack(localAudioStream.getAudioTracks()[0], localAudioStream);
@@ -3602,11 +3603,12 @@
 
       callPeer = from; callPeerAvatar = fromAvatar || null;
       isCamOn = !!video; isMuted = false; isScreenSharing = false;
-      openCallUI(callPeer, callPeerAvatar, 'Подключение...');
+      openCallUI(callPeer, callPeerAvatar, 'Подготовка микрофона...');
 
       try {
         localAudioStream = await getSafeAudioStream();
-        loadTurnServers(); // в фоне, не блокирует принятие звонка — точно как в группе!
+        document.getElementById('call-status').textContent = 'Подключение...';
+        await loadTurnServers();
 
         createPeerConnection(callPeer);
         await pc.setRemoteDescription(new RTCSessionDescription(offer));
@@ -3702,7 +3704,8 @@
         try {
           if (isScreenSharing) await stopScreenShareTracks();
           const videoConstraint = selectedCam ? { deviceId: { exact: selectedCam } } : true;
-          localVideoStream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
+          localVideoStream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false })
+            .catch(() => navigator.mediaDevices.getUserMedia({ video: true, audio: false }));
           await videoSender.replaceTrack(localVideoStream.getVideoTracks()[0]);
           updateLocalPreview(localVideoStream);
           isCamOn = true;
@@ -3754,7 +3757,7 @@
       clearInterval(callTimerInt);
       clearInterval(speakingCheckInt);
       remoteAnalyser = null;
-      document.getElementById('call-peer-avatar').classList.remove('speaking');
+      document.getElementById('call-peer-avatar')?.classList.remove('speaking');
       if (notifyPeer && callPeer && ws && ws.readyState === 1) {
         ws.send(JSON.stringify({ type: 'call_end', to: callPeer }));
       }
@@ -3972,24 +3975,33 @@
       return entry;
     }
 
-    // ==================== WEBSOCKET ====================
+    // ==================== WEBSOCKET (БЫСТРЫЙ PING/PONG WATCHDOG) ====================
     let wsHeartbeat = null;
+    let wsPongTimeout = null;
 
     function connectWS() {
       clearInterval(wsHeartbeat);
+      clearTimeout(wsPongTimeout);
       ws = new WebSocket(wsUrl());
 
       ws.onopen = () => {
         wsHeartbeat = setInterval(() => {
-          if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping' }));
-        }, 25000);
+          if (ws && ws.readyState === 1) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+            clearTimeout(wsPongTimeout);
+            wsPongTimeout = setTimeout(() => {
+              // Соединение зависло (зомби-сокет) — мгновенно переподключаемся!
+              try { ws.close(); } catch (e) {}
+            }, 4000);
+          }
+        }, 10000);
       };
 
       ws.onmessage = async (event) => {
         const data = JSON.parse(event.data);
         if (data.type === 'pong') return;
 
-        // ==================== ГОЛОСОВЫЕ ЗВОНКИ ЧЕРЕЗ SERVER.JS (МГНОВЕННЫЕ) ====================
+        // ==================== ГОЛОСОВЫЕ ЗВОНКИ НАПРЯМУЮ ЧЕРЕЗ ТВОЙ SERVER.JS (БЕЗ TURN) ====================
         if (data.type === 'ws_call_invite') {
           if (wsCallActive || callPeer) {
             ws.send(JSON.stringify({ type: 'ws_call_end', to: data.from }));
@@ -4011,19 +4023,34 @@
           }
           return;
         }
-        if (data.type === 'ws_call_end') {
-          if (pendingWsCall && pendingWsCall.from === data.from) {
-            stopRingtone();
-            pendingWsCall = null;
-            document.getElementById('incoming-call-modal').classList.remove('open');
-          }
-          if (wsCallPeer === data.from) {
-            stopWsCall(false);
-          }
+        if (data.type === 'ws_call_end' || data.type === 'call_end') {
+          pendingWsCall = null;
+          pendingOffer = null;
+          clearTimeout(p2pFallbackTimer);
+          stopWsCall(false);
+          if (pc) _origEndCall(false);
+          return;
+        }
+        if (data.type === 'ws_call_fallback' && data.from) {
+          // Автоматический переход с P2P на server.js (если NAT не пробился за 3.5 сек)
+          stopRingtone();
+          clearTimeout(p2pFallbackTimer);
+          if (pc) { try { pc.close(); } catch (e) {} pc = null; }
+          wsCallPeer = data.from;
+          document.getElementById('call-status').textContent = 'В звонке (через сервер)';
+          startWsAudioStreaming();
           return;
         }
         if (data.type === 'ws_call_audio' && wsCallActive && data.from === wsCallPeer) {
           playWsPcmChunk(data.pcm);
+          return;
+        }
+        if (data.type === 'ws_call_video' && wsCallActive && data.from === wsCallPeer) {
+          renderWsRemoteVideo(data.frame);
+          return;
+        }
+        if (data.type === 'pong') {
+          clearTimeout(wsPongTimeout);
           return;
         }
 
@@ -4194,8 +4221,22 @@
         }
 
         if (data.type === 'call_answer' && pc) {
+          stopRingtone();
           await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
           await flushIceQueue();
+          // Только ПОСЛЕ принятия звонка ждём 4 сек на P2P — если не пробился, переходим на server.js
+          clearTimeout(p2pFallbackTimer);
+          p2pFallbackTimer = setTimeout(() => {
+            if (callPeer && pc && pc.connectionState !== 'connected') {
+              const target = callPeer;
+              try { pc.close(); } catch (e) {}
+              pc = null;
+              wsCallPeer = target;
+              document.getElementById('call-status').textContent = 'В звонке (через сервер)';
+              if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'ws_call_fallback', to: target }));
+              startWsAudioStreaming();
+            }
+          }, 4000);
         }
 
         if (data.type === 'ice_candidate' && data.candidate) {
@@ -4280,7 +4321,8 @@
 
       ws.onclose = () => {
         clearInterval(wsHeartbeat);
-        setTimeout(() => { if (token) connectWS(); }, 2000);
+        clearTimeout(wsPongTimeout);
+        setTimeout(() => { if (token) connectWS(); }, 1000);
       };
     }
 
@@ -4549,24 +4591,14 @@
         if (typeof voiceRoomStream !== 'undefined' && voiceRoomStream) voiceRoomStream.getAudioTracks().forEach(t => t.enabled = false);
       }
     }
-    // ==================== ДВИЖОК ГОЛОСОВЫХ ЗВОНКОВ ЧЕРЕЗ SERVER.JS (0.1 СЕК, БЕЗ WEBRTC/TURN) ====================
-    let wsCallActive = false;
-    let wsCallPeer = null;
-    let pendingWsCall = null;
-    let wsCallCtx = null;
-    let wsCallStream = null;
-    let wsCallProc = null;
-    let wsCallGain = null;
-    let wsNextPlayTime = 0;
+    // ==================== ДВИЖОК ГОЛОСОВЫХ ЗВОНКОВ ЧЕРЕЗ SERVER.JS (БЕЗ TURN, 0.1 СЕК) ====================
+    let wsCallActive = false, wsCallPeer = null, pendingWsCall = null;
+    let wsCallCtx = null, wsCallStream = null, wsCallProc = null, wsCallGain = null, wsNextPlayTime = 0;
 
     function downsampleBuffer(buf, inRate, outRate) {
       if (outRate >= inRate) return buf;
-      const ratio = inRate / outRate;
-      const newLen = Math.round(buf.length / ratio);
-      const res = new Float32Array(newLen);
-      for (let i = 0; i < newLen; i++) {
-        res[i] = buf[Math.min(buf.length - 1, Math.round(i * ratio))];
-      }
+      const ratio = inRate / outRate, newLen = Math.round(buf.length / ratio), res = new Float32Array(newLen);
+      for (let i = 0; i < newLen; i++) res[i] = buf[Math.min(buf.length - 1, Math.round(i * ratio))];
       return res;
     }
 
@@ -4583,25 +4615,21 @@
     }
 
     function playWsPcmChunk(b64) {
-      if (!wsCallCtx || isDeafened) return;
+      if (!wsCallCtx || (typeof isDeafened !== 'undefined' && isDeafened)) return;
       try {
         if (wsCallCtx.state === 'suspended') wsCallCtx.resume();
-        const bin = atob(b64);
-        const bytes = new Uint8Array(bin.length);
+        const bin = atob(b64), bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        const i16 = new Int16Array(bytes.buffer);
-        const f32 = new Float32Array(i16.length);
+        const i16 = new Int16Array(bytes.buffer), f32 = new Float32Array(i16.length);
         for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 0x8000;
-
         const audioBuf = wsCallCtx.createBuffer(1, f32.length, 16000);
         audioBuf.getChannelData(0).set(f32);
         const src = wsCallCtx.createBufferSource();
         src.buffer = audioBuf;
         src.connect(wsCallGain);
-
         const now = wsCallCtx.currentTime;
-        if (wsNextPlayTime < now) wsNextPlayTime = now + 0.04;
-        if (wsNextPlayTime > now + 0.35) wsNextPlayTime = now + 0.04;
+        if (wsNextPlayTime < now) wsNextPlayTime = now + 0.12;
+        if (wsNextPlayTime > now + 0.65) wsNextPlayTime = now + 0.12;
         src.start(wsNextPlayTime);
         wsNextPlayTime += audioBuf.duration;
       } catch (e) {}
@@ -4610,24 +4638,21 @@
     async function startWsAudioStreaming() {
       if (wsCallActive) return;
       try {
-        wsCallStream = await getSafeAudioStream();
+        wsCallStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
         wsCallCtx = new (window.AudioContext || window.webkitAudioContext)();
         if (wsCallCtx.state === 'suspended') await wsCallCtx.resume();
-
         wsCallGain = wsCallCtx.createGain();
         const volSlider = document.getElementById('dm-call-vol');
-        wsCallGain.gain.value = isDeafened ? 0 : ((Number(volSlider?.value || 100)) / 100);
+        wsCallGain.gain.value = (Number(volSlider?.value || 100)) / 100;
         wsCallGain.connect(wsCallCtx.destination);
-        peerGainNodes.set('dm', wsCallGain);
+        if (typeof peerGainNodes !== 'undefined') peerGainNodes.set('dm', wsCallGain);
 
         const source = wsCallCtx.createMediaStreamSource(wsCallStream);
         wsCallProc = wsCallCtx.createScriptProcessor(4096, 1, 1);
         wsCallProc.onaudioprocess = (e) => {
-          if (!wsCallActive || isMuted || isDeafened || !ws || ws.readyState !== 1) return;
-          const input = e.inputBuffer.getChannelData(0);
-          const down = downsampleBuffer(input, wsCallCtx.sampleRate, 16000);
-          const pcm = floatTo16BitBase64(down);
-          ws.send(JSON.stringify({ type: 'ws_call_audio', to: wsCallPeer, pcm }));
+          if (!wsCallActive || isMuted || (typeof isDeafened !== 'undefined' && isDeafened) || !ws || ws.readyState !== 1) return;
+          const down = downsampleBuffer(e.inputBuffer.getChannelData(0), wsCallCtx.sampleRate, 16000);
+          ws.send(JSON.stringify({ type: 'ws_call_audio', to: wsCallPeer, pcm: floatTo16BitBase64(down) }));
         };
         source.connect(wsCallProc);
         wsCallProc.connect(wsCallCtx.destination);
@@ -4641,51 +4666,168 @@
 
     function stopWsCall(notifyPeer = true) {
       stopRingtone();
-      if (notifyPeer && wsCallPeer && ws && ws.readyState === 1) {
-        ws.send(JSON.stringify({ type: 'ws_call_end', to: wsCallPeer }));
-      }
+      const target = wsCallPeer;
       wsCallActive = false;
       wsCallPeer = null;
-      peerGainNodes.delete('dm');
+      callPeer = null;
+      if (notifyPeer && target && ws && ws.readyState === 1) {
+        const endMsg = JSON.stringify({ type: 'ws_call_end', to: target });
+        ws.send(endMsg);
+        setTimeout(() => { if (ws && ws.readyState === 1) ws.send(endMsg); }, 150);
+      }
+      if (typeof peerGainNodes !== 'undefined') peerGainNodes.delete('dm');
       if (wsCallProc) { try { wsCallProc.disconnect(); } catch (e) {} wsCallProc = null; }
       if (wsCallStream) { wsCallStream.getTracks().forEach(t => t.stop()); wsCallStream = null; }
       if (wsCallCtx) { try { wsCallCtx.close(); } catch (e) {} wsCallCtx = null; }
-      document.getElementById('call-overlay').classList.remove('open');
+      stopWsVideoStream(false);
+      renderWsRemoteVideo(null);
+      document.getElementById('call-overlay')?.classList.remove('open');
+      document.getElementById('incoming-call-modal')?.classList.remove('open');
     }
 
-    // Перехватываем startCall(false) / acceptCall / rejectCall / endCall для мгновенных голосовых звонков через server.js
-    const _origStartCall = startCall;
-    startCall = async function(withVideo) {
-      if (!withVideo) {
-        if (!currentChat || currentChat.type !== 'dm') return;
-        const partner = currentChat.partner;
-        if (blockedList.includes(partner.username) || blockedByThem) {
-          alert('Нельзя позвонить заблокированному пользователю');
-          return;
-        }
-        wsCallPeer = partner.username;
-        isMuted = false;
-        showRemoteVideo(false);
-        updateLocalPreview(null);
-        openCallUI(wsCallPeer, partner.avatar || null, 'Вызов...');
-        ws.send(JSON.stringify({ type: 'ws_call_invite', to: wsCallPeer }));
-        startRingtone(false);
+    // Видеокамера и демонстрация экрана напрямую через server.js
+    let wsVideoStream = null, wsVideoTimer = null, wsVideoMode = null; // 'cam' | 'screen'
+
+    function renderWsRemoteVideo(frameDataUrl) {
+      let img = document.getElementById('ws-remote-video-img');
+      const rv = document.getElementById('remote-video');
+      if (!img && rv && rv.parentElement) {
+        img = document.createElement('img');
+        img.id = 'ws-remote-video-img';
+        img.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;display:none;z-index:2;';
+        rv.parentElement.appendChild(img);
+      }
+      if (!img) return;
+      if (frameDataUrl) {
+        img.src = frameDataUrl;
+        img.style.display = 'block';
+        const av = document.getElementById('call-avatar');
+        if (av) av.style.display = 'none';
+      } else {
+        img.style.display = 'none';
+        img.src = '';
+        const av = document.getElementById('call-avatar');
+        if (av) av.style.display = '';
+      }
+    }
+
+    function stopWsVideoStream(notify = true) {
+      clearInterval(wsVideoTimer); wsVideoTimer = null;
+      const oldV = document.getElementById('ws-hidden-cap-video'); if (oldV) oldV.remove();
+      if (wsVideoStream) { wsVideoStream.getTracks().forEach(t => t.stop()); wsVideoStream = null; }
+      wsVideoMode = null;
+      updateLocalPreview(null);
+      const bc = document.getElementById('btn-cam'); if (bc) bc.textContent = '📹 Камера выкл';
+      const bs = document.getElementById('btn-screen'); if (bs) bs.textContent = '🖥 Экран + звук';
+      if (notify && wsCallPeer && ws && ws.readyState === 1) {
+        ws.send(JSON.stringify({ type: 'ws_call_video', to: wsCallPeer, frame: null }));
+      }
+    }
+
+    async function startWsVideoStream(mode) {
+      stopWsVideoStream(false);
+      try {
+        wsVideoStream = mode === 'screen'
+          ? await navigator.mediaDevices.getDisplayMedia({ video: { width: { max: 960 }, frameRate: { max: 10 } }, audio: false })
+          : await navigator.mediaDevices.getUserMedia({ video: { width: { max: 480 }, facingMode: 'user' }, audio: false });
+        wsVideoMode = mode;
+        updateLocalPreview(wsVideoStream);
+        const bc = document.getElementById('btn-cam'); if (bc) bc.textContent = mode === 'cam' ? '📹 Камера вкл' : '📹 Камера выкл';
+        const bs = document.getElementById('btn-screen'); if (bs) bs.textContent = mode === 'screen' ? '🖥 Стоп экран' : '🖥 Экран + звук';
+
+        const v = document.createElement('video');
+        v.id = 'ws-hidden-cap-video';
+        v.style.cssText = 'position:fixed;left:-9999px;width:2px;height:2px;opacity:0;pointer-events:none;';
+        v.srcObject = wsVideoStream; v.muted = true; v.playsInline = true; v.autoplay = true;
+        document.body.appendChild(v);
+        await v.play().catch(() => {});
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+
+        wsVideoStream.getVideoTracks()[0].onended = () => stopWsVideoStream(true);
+
+        wsVideoTimer = setInterval(() => {
+          if (!wsCallActive || !wsCallPeer || !ws || ws.readyState !== 1 || !v.videoWidth) return;
+          const maxW = mode === 'screen' ? 720 : 360;
+          const scale = Math.min(1, maxW / v.videoWidth);
+          canvas.width = Math.round(v.videoWidth * scale);
+          canvas.height = Math.round(v.videoHeight * scale);
+          ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+          const frame = canvas.toDataURL('image/jpeg', mode === 'screen' ? 0.55 : 0.45);
+          ws.send(JSON.stringify({ type: 'ws_call_video', to: wsCallPeer, frame }));
+        }, 120);
+      } catch (e) {
+        stopWsVideoStream(true);
+      }
+    }
+
+    const _origToggleCamera = toggleCamera;
+    toggleCamera = async function() {
+      if (wsCallActive || wsCallPeer) {
+        if (wsVideoMode === 'cam') stopWsVideoStream(true);
+        else await startWsVideoStream('cam');
         return;
       }
-      return _origStartCall(withVideo);
+      return _origToggleCamera();
+    };
+
+    const _origToggleScreenShare = toggleScreenShare;
+    toggleScreenShare = async function() {
+      if (wsCallActive || wsCallPeer) {
+        if (wsVideoMode === 'screen') stopWsVideoStream(true);
+        else await startWsVideoStream('screen');
+        return;
+      }
+      return _origToggleScreenShare();
+    };
+
+    // Фикс кнопки «Микрофон» для звонков через server.js
+    const _origToggleMute = toggleMute;
+    toggleMute = function() {
+      if (wsCallActive || wsCallPeer) {
+        isMuted = !isMuted;
+        if (wsCallStream) wsCallStream.getAudioTracks().forEach(t => t.enabled = !isMuted);
+        const btn = document.getElementById('btn-mute');
+        if (btn) btn.textContent = isMuted ? '🔇 Микрофон выкл' : '🎤 Микрофон вкл';
+        return;
+      }
+      return _origToggleMute();
+    };
+
+    // ==================== ГИБРИД: P2P WebRTC (STUN) + АВТОПЕРЕХОД НА SERVER.JS ЗА 3.5 СЕК ====================
+    let p2pFallbackTimer = null;
+
+    const _origStartCall = startCall;
+    startCall = async function(withVideo) {
+      // Используем быстрые бесплатные STUN-серверы (без TURN и без ожидания!)
+      ICE_CONFIG = {
+        iceCandidatePoolSize: 6,
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' }
+        ]
+      };
+      turnLoaded = true;
+      clearTimeout(p2pFallbackTimer);
+      await _origStartCall(withVideo);
     };
 
     const _origAcceptCall = acceptCall;
     acceptCall = async function() {
+      ICE_CONFIG = {
+        iceCandidatePoolSize: 6,
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' }
+        ]
+      };
+      turnLoaded = true;
       if (pendingWsCall) {
         stopRingtone();
         document.getElementById('incoming-call-modal').classList.remove('open');
-        const { from, fromAvatar } = pendingWsCall;
-        pendingWsCall = null;
-        wsCallPeer = from;
-        isMuted = false;
-        showRemoteVideo(false);
-        updateLocalPreview(null);
+        const { from, fromAvatar } = pendingWsCall; pendingWsCall = null;
+        wsCallPeer = from; isMuted = false;
+        showRemoteVideo(false); updateLocalPreview(null);
         openCallUI(from, fromAvatar, 'В звонке (через сервер)');
         ws.send(JSON.stringify({ type: 'ws_call_accept', to: from }));
         await startWsAudioStreaming();
@@ -4696,6 +4838,7 @@
 
     const _origRejectCall = rejectCall;
     rejectCall = function() {
+      clearTimeout(p2pFallbackTimer);
       if (pendingWsCall) {
         stopRingtone();
         if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'ws_call_end', to: pendingWsCall.from }));
@@ -4708,13 +4851,39 @@
 
     const _origEndCall = endCall;
     endCall = function(notifyPeer = true) {
-      if (wsCallPeer || wsCallActive) {
-        stopWsCall(notifyPeer);
-        return;
+      clearTimeout(p2pFallbackTimer);
+      const target = wsCallPeer || callPeer;
+      if (notifyPeer && target && ws && ws.readyState === 1) {
+        // Шлём оба сигнала сброса, чтобы гарантированно сбросилось у второго собеседника
+        ws.send(JSON.stringify({ type: 'ws_call_end', to: target }));
+        ws.send(JSON.stringify({ type: 'call_end', to: target }));
       }
-      return _origEndCall(notifyPeer);
+      stopWsCall(false);
+      try { _origEndCall(false); } catch (e) {}
+      document.getElementById('call-overlay')?.classList.remove('open');
+      document.getElementById('incoming-call-modal')?.classList.remove('open');
     };
   </script>
-<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6518d05fbbfec5a',t:'MTc5NjQ1Nzk3OQ=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6518d05fbbfec5a',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
-</body>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a64d4b99ee78ec5a',t:'MTc5NjQxMzM1Nw=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a64d4b99ee78ec5a',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
+
+<style>
+  a[href*="tuqo.ru"], a[href*="tuqo.app"], [id*="tuqo"], [class*="tuqo"] { display: none !important; visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }
+</style>
+<script>
+  (function hideTuqo() {
+    const clean = () => {
+      document.querySelectorAll("a, div, span, iframe").forEach(el => {
+        const txt = (el.textContent || "").trim();
+        const href = (el.getAttribute && (el.getAttribute("href") || el.getAttribute("src"))) || "";
+        if (href.includes("tuqo.ru") || href.includes("tuqo.app") || (txt.length < 40 && /работает на tuqo|powered by tuqo/i.test(txt))) {
+          el.style.setProperty("display", "none", "important");
+        }
+      });
+    };
+    clean();
+    new MutationObserver(clean).observe(document.documentElement, { childList: true, subtree: true });
+  })();
+</script>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6523d82bdceec5a',t:'MTc5NjQ2NTIwOA=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6523d82bdceec5a',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
 </html>
