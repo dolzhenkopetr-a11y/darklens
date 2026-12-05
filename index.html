@@ -3972,34 +3972,22 @@
       return entry;
     }
 
-    // ==================== WEBSOCKET (БЫСТРЫЙ PING/PONG WATCHDOG) ====================
+    // ==================== WEBSOCKET ====================
     let wsHeartbeat = null;
-    let wsPongTimeout = null;
 
     function connectWS() {
       clearInterval(wsHeartbeat);
-      clearTimeout(wsPongTimeout);
       ws = new WebSocket(wsUrl());
 
       ws.onopen = () => {
         wsHeartbeat = setInterval(() => {
-          if (ws && ws.readyState === 1) {
-            ws.send(JSON.stringify({ type: 'ping' }));
-            clearTimeout(wsPongTimeout);
-            wsPongTimeout = setTimeout(() => {
-              // Соединение зависло (зомби-сокет) — мгновенно переподключаемся!
-              try { ws.close(); } catch (e) {}
-            }, 4000);
-          }
-        }, 10000);
+          if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping' }));
+        }, 25000);
       };
 
       ws.onmessage = async (event) => {
         const data = JSON.parse(event.data);
-        if (data.type === 'pong') {
-          clearTimeout(wsPongTimeout);
-          return;
-        }
+        if (data.type === 'pong') return;
 
         if (data.type === 'online_update') {
           onlineUsers = new Set(data.online);
@@ -4254,8 +4242,7 @@
 
       ws.onclose = () => {
         clearInterval(wsHeartbeat);
-        clearTimeout(wsPongTimeout);
-        setTimeout(() => { if (token) connectWS(); }, 1000);
+        setTimeout(() => { if (token) connectWS(); }, 2000);
       };
     }
 
@@ -4526,5 +4513,5 @@
     }
   </script>
 <script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
-<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6514e88ff72ec5a',t:'MTc5NjQ1NTQyMA=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6514e88ff72ec5a',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a65155f97fb8ec5a',t:'MTc5NjQ1NTcyNQ=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a65155f97fb8ec5a',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
 </html>
