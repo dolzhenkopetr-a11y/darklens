@@ -3989,6 +3989,44 @@
         const data = JSON.parse(event.data);
         if (data.type === 'pong') return;
 
+        // ==================== ГОЛОСОВЫЕ ЗВОНКИ ЧЕРЕЗ SERVER.JS (МГНОВЕННЫЕ) ====================
+        if (data.type === 'ws_call_invite') {
+          if (wsCallActive || callPeer) {
+            ws.send(JSON.stringify({ type: 'ws_call_end', to: data.from }));
+            return;
+          }
+          pendingWsCall = { from: data.from, fromAvatar: data.fromAvatar || null };
+          renderAvatar(document.getElementById('inc-avatar'), data.from, data.fromAvatar);
+          document.getElementById('inc-name').textContent = '@' + data.from;
+          document.getElementById('inc-type').textContent = 'Входящий голосовой звонок...';
+          document.getElementById('incoming-call-modal').classList.add('open');
+          startRingtone(true);
+          return;
+        }
+        if (data.type === 'ws_call_accept') {
+          if (wsCallPeer === data.from) {
+            stopRingtone();
+            document.getElementById('call-status').textContent = 'В звонке (через сервер)';
+            startWsAudioStreaming();
+          }
+          return;
+        }
+        if (data.type === 'ws_call_end') {
+          if (pendingWsCall && pendingWsCall.from === data.from) {
+            stopRingtone();
+            pendingWsCall = null;
+            document.getElementById('incoming-call-modal').classList.remove('open');
+          }
+          if (wsCallPeer === data.from) {
+            stopWsCall(false);
+          }
+          return;
+        }
+        if (data.type === 'ws_call_audio' && wsCallActive && data.from === wsCallPeer) {
+          playWsPcmChunk(data.pcm);
+          return;
+        }
+
         if (data.type === 'online_update') {
           onlineUsers = new Set(data.online);
           updateChatHeader();
@@ -4511,7 +4549,172 @@
         if (typeof voiceRoomStream !== 'undefined' && voiceRoomStream) voiceRoomStream.getAudioTracks().forEach(t => t.enabled = false);
       }
     }
+    // ==================== ДВИЖОК ГОЛОСОВЫХ ЗВОНКОВ ЧЕРЕЗ SERVER.JS (0.1 СЕК, БЕЗ WEBRTC/TURN) ====================
+    let wsCallActive = false;
+    let wsCallPeer = null;
+    let pendingWsCall = null;
+    let wsCallCtx = null;
+    let wsCallStream = null;
+    let wsCallProc = null;
+    let wsCallGain = null;
+    let wsNextPlayTime = 0;
+
+    function downsampleBuffer(buf, inRate, outRate) {
+      if (outRate >= inRate) return buf;
+      const ratio = inRate / outRate;
+      const newLen = Math.round(buf.length / ratio);
+      const res = new Float32Array(newLen);
+      for (let i = 0; i < newLen; i++) {
+        res[i] = buf[Math.min(buf.length - 1, Math.round(i * ratio))];
+      }
+      return res;
+    }
+
+    function floatTo16BitBase64(float32) {
+      const i16 = new Int16Array(float32.length);
+      for (let i = 0; i < float32.length; i++) {
+        const s = Math.max(-1, Math.min(1, float32[i]));
+        i16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+      const bytes = new Uint8Array(i16.buffer);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    }
+
+    function playWsPcmChunk(b64) {
+      if (!wsCallCtx || isDeafened) return;
+      try {
+        if (wsCallCtx.state === 'suspended') wsCallCtx.resume();
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const i16 = new Int16Array(bytes.buffer);
+        const f32 = new Float32Array(i16.length);
+        for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 0x8000;
+
+        const audioBuf = wsCallCtx.createBuffer(1, f32.length, 16000);
+        audioBuf.getChannelData(0).set(f32);
+        const src = wsCallCtx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(wsCallGain);
+
+        const now = wsCallCtx.currentTime;
+        if (wsNextPlayTime < now) wsNextPlayTime = now + 0.04;
+        if (wsNextPlayTime > now + 0.35) wsNextPlayTime = now + 0.04;
+        src.start(wsNextPlayTime);
+        wsNextPlayTime += audioBuf.duration;
+      } catch (e) {}
+    }
+
+    async function startWsAudioStreaming() {
+      if (wsCallActive) return;
+      try {
+        wsCallStream = await getSafeAudioStream();
+        wsCallCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (wsCallCtx.state === 'suspended') await wsCallCtx.resume();
+
+        wsCallGain = wsCallCtx.createGain();
+        const volSlider = document.getElementById('dm-call-vol');
+        wsCallGain.gain.value = isDeafened ? 0 : ((Number(volSlider?.value || 100)) / 100);
+        wsCallGain.connect(wsCallCtx.destination);
+        peerGainNodes.set('dm', wsCallGain);
+
+        const source = wsCallCtx.createMediaStreamSource(wsCallStream);
+        wsCallProc = wsCallCtx.createScriptProcessor(4096, 1, 1);
+        wsCallProc.onaudioprocess = (e) => {
+          if (!wsCallActive || isMuted || isDeafened || !ws || ws.readyState !== 1) return;
+          const input = e.inputBuffer.getChannelData(0);
+          const down = downsampleBuffer(input, wsCallCtx.sampleRate, 16000);
+          const pcm = floatTo16BitBase64(down);
+          ws.send(JSON.stringify({ type: 'ws_call_audio', to: wsCallPeer, pcm }));
+        };
+        source.connect(wsCallProc);
+        wsCallProc.connect(wsCallCtx.destination);
+        wsCallActive = true;
+        wsNextPlayTime = 0;
+      } catch (err) {
+        document.getElementById('call-status').textContent = 'Нет доступа к микрофону: ' + (err.message || err);
+        setTimeout(() => stopWsCall(true), 2500);
+      }
+    }
+
+    function stopWsCall(notifyPeer = true) {
+      stopRingtone();
+      if (notifyPeer && wsCallPeer && ws && ws.readyState === 1) {
+        ws.send(JSON.stringify({ type: 'ws_call_end', to: wsCallPeer }));
+      }
+      wsCallActive = false;
+      wsCallPeer = null;
+      peerGainNodes.delete('dm');
+      if (wsCallProc) { try { wsCallProc.disconnect(); } catch (e) {} wsCallProc = null; }
+      if (wsCallStream) { wsCallStream.getTracks().forEach(t => t.stop()); wsCallStream = null; }
+      if (wsCallCtx) { try { wsCallCtx.close(); } catch (e) {} wsCallCtx = null; }
+      document.getElementById('call-modal').classList.remove('open');
+    }
+
+    // Перехватываем startCall(false) / acceptCall / rejectCall / endCall для мгновенных голосовых звонков через server.js
+    const _origStartCall = startCall;
+    startCall = async function(withVideo) {
+      if (!withVideo) {
+        if (!currentChat || currentChat.type !== 'dm') return;
+        const partner = currentChat.partner;
+        if (blockedList.includes(partner.username) || blockedByThem) {
+          alert('Нельзя позвонить заблокированному пользователю');
+          return;
+        }
+        wsCallPeer = partner.username;
+        isMuted = false;
+        showRemoteVideo(false);
+        updateLocalPreview(null);
+        openCallUI(wsCallPeer, partner.avatar || null, 'Вызов...');
+        ws.send(JSON.stringify({ type: 'ws_call_invite', to: wsCallPeer }));
+        startRingtone(false);
+        return;
+      }
+      return _origStartCall(withVideo);
+    };
+
+    const _origAcceptCall = acceptCall;
+    acceptCall = async function() {
+      if (pendingWsCall) {
+        stopRingtone();
+        document.getElementById('incoming-call-modal').classList.remove('open');
+        const { from, fromAvatar } = pendingWsCall;
+        pendingWsCall = null;
+        wsCallPeer = from;
+        isMuted = false;
+        showRemoteVideo(false);
+        updateLocalPreview(null);
+        openCallUI(from, fromAvatar, 'В звонке (через сервер)');
+        ws.send(JSON.stringify({ type: 'ws_call_accept', to: from }));
+        await startWsAudioStreaming();
+        return;
+      }
+      return _origAcceptCall();
+    };
+
+    const _origRejectCall = rejectCall;
+    rejectCall = function() {
+      if (pendingWsCall) {
+        stopRingtone();
+        if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'ws_call_end', to: pendingWsCall.from }));
+        pendingWsCall = null;
+        document.getElementById('incoming-call-modal').classList.remove('open');
+        return;
+      }
+      return _origRejectCall();
+    };
+
+    const _origEndCall = endCall;
+    endCall = function(notifyPeer = true) {
+      if (wsCallPeer || wsCallActive) {
+        stopWsCall(notifyPeer);
+        return;
+      }
+      return _origEndCall(notifyPeer);
+    };
   </script>
-<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
-<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a65155f97fb8ec5a',t:'MTc5NjQ1NTcyNQ=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a65155f97fb8ec5a',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6518d05fbbfec5a',t:'MTc5NjQ1Nzk3OQ=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6518d05fbbfec5a',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
+</body>
 </html>
