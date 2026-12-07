@@ -13,7 +13,7 @@
   let toastTimer;
   function notify(message) { toast.textContent = message; toast.classList.add('visible'); clearTimeout(toastTimer); toastTimer=setTimeout(()=>toast.classList.remove('visible'),3000); }
   async function api(path, options = {}) {
-    if (!apiBase) throw new Error('Сервер ещё не подключён. Укажите адрес Cloudflare в public/api-config.js и обновите сайт.');
+    if (!apiBase) throw new Error('Сервер ещё не подключён. Укажите адрес Cloudflare в api-config.js и обновите сайт.');
     const response = await fetch(`${apiBase}/api${path}`, { ...options, headers:{ ...(state.token ? { Authorization:`Bearer ${state.token}` } : {}), ...(options.body ? {'Content-Type':'application/json'} : {}), ...(options.headers || {}) } });
     let data = {}; try { data=await response.json(); } catch {}
     if (!response.ok) throw new Error(data.error || `Ошибка запроса (${response.status})`);
@@ -47,7 +47,7 @@
   const fileData=file=>new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(file);});
 
   async function loadArticles(){
-    const grid=$('#article-grid'); if(!apiBase){grid.innerHTML='<div class="loading-card">Подключите адрес сервера в <b>public/api-config.js</b>, чтобы загрузить статьи.</div>';return;}
+    const grid=$('#article-grid'); if(!apiBase){grid.innerHTML='<div class="loading-card">Подключите адрес сервера в <b>api-config.js</b>, чтобы загрузить статьи.</div>';return;}
     grid.innerHTML='<div class="loading-card"><span class="spinner"></span> Загружаем сборник…</div>';
     try{const result=await api(`/articles?q=${encodeURIComponent(state.query)}`);state.articles=result.articles;renderArticles();}
     catch(error){grid.innerHTML=`<div class="loading-card">${escapeHtml(error.message)}<br><br><button class="button outline" id="retry-load">Повторить</button></div>`;$('#retry-load').onclick=loadArticles;}
