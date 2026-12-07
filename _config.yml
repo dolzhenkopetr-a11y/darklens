@@ -1,6 +1,7 @@
 exclude:
   - README.md
   - server.js
+  - manage.js
   - package.json
   - package-lock.json
   - .env.example

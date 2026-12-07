@@ -5,7 +5,11 @@
   "description": "Локальный сервер для Сборника статей",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "reports": "node manage.js reports",
+    "resolve": "node manage.js resolve",
+    "ban": "node manage.js ban",
+    "unban": "node manage.js unban"
   },
   "engines": {
     "node": ">=20"
