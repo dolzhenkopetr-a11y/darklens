@@ -11,6 +11,7 @@
   <script defer src="app.js"></script>
 </head>
 <body>
+  <script>try { document.body.dataset.theme = localStorage.getItem('sbornik.theme') === 'dark' ? 'dark' : 'light'; } catch { document.body.dataset.theme = 'light'; }</script>
   <header class="topbar">
     <a class="brand" href="#" aria-label="Сборник статей — главная"><span class="brand-mark">с.</span><span>сборник<span class="brand-light">статей</span></span></a>
     <nav class="topnav"><a class="nav-link active" href="#">Обзор</a><a class="nav-link" href="#about">О проекте</a></nav>
@@ -18,24 +19,24 @@
   </header>
   <main>
     <section class="hero">
-      <div class="hero-copy"><div class="eyebrow"><span class="live-dot"></span> ОТКРЫТОЕ ПРОСТРАНСТВО ЗНАНИЙ</div>
-        <h1>Хорошие идеи<br>стоит <em>передавать.</em></h1>
-        <p>Читайте полезные истории, делитесь опытом и помогайте друг другу узнавать больше.</p>
+      <div class="hero-copy"><div class="eyebrow"><span class="live-dot"></span> СТАТЬИ И ОПЫТ ЛЮДЕЙ</div>
+        <h1>Расскажите о том,<br>что <em>знаете.</em></h1>
+        <p>Практические советы, личный опыт и понятные объяснения — от авторов сообщества.</p>
         <div class="hero-buttons"><button class="button primary" id="hero-create">Написать статью <span>↗</span></button><a class="text-link" href="#articles">Исследовать сборник <span>↓</span></a></div>
-        <div class="hero-note"><div class="avatar-stack"><i>А</i><i>М</i><i>К</i><b>+</b></div><span>Знания создаются вместе</span></div>
+        <div class="hero-note"><span class="note-mark">✳</span><span>Читайте, пишите, обсуждайте</span></div>
       </div>
-      <div class="hero-art" aria-hidden="true"><div class="orb"></div><div class="paper paper-back"></div><div class="paper paper-main"><div class="paper-tag">ЗАМЕТКА № 01</div><div class="paper-heading">Делитесь<br>тем, что<br><i>знаете.</i></div><div class="paper-lines"><span></span><span></span><span></span></div><div class="paper-footer"><span>ИДЕИ · ОПЫТ · ЛЮДИ</span><b>✳</b></div></div><div class="floating-chip chip-one">✦ Свой голос</div><div class="floating-chip chip-two">✎ Новая мысль</div><div class="art-spark">✳</div></div>
+      <div class="hero-art" aria-hidden="true"><div class="orb"></div><div class="paper paper-back"></div><div class="paper paper-main"><div class="paper-tag">ИДЕИ И ЗАМЕТКИ</div><div class="paper-heading">Опытом<br>можно<br><i>делиться.</i></div><div class="paper-lines"><span></span><span></span><span></span></div><div class="paper-footer"><span>ИДЕИ · ОПЫТ · ЛЮДИ</span><b>✳</b></div></div><div class="floating-chip chip-one">✦ Свой голос</div><div class="floating-chip chip-two">✎ Новая мысль</div><div class="art-spark">✳</div></div>
     </section>
     <section class="collection" id="articles">
       <div class="section-heading"><div><div class="eyebrow">БИБЛИОТЕКА СООБЩЕСТВА</div><h2>Свежие статьи<span class="period">.</span></h2><p>Мысли и открытия, которыми поделились читатели</p></div><button class="button outline create-inline" id="create-button"><span class="plus">＋</span> Создать статью</button></div>
-      <div class="filters"><div class="filter-tabs"><button class="filter-tab selected" data-sort="new">Недавние <span>↘</span></button><button class="filter-tab" data-sort="popular">Обсуждаемые</button></div><label class="search"><span>⌕</span><input id="search" type="search" placeholder="Найти статью…"><kbd>⌘ K</kbd></label></div>
+      <div class="filters"><div class="filter-tabs"><button class="filter-tab selected" data-sort="new">Недавние <span>↘</span></button><button class="filter-tab" data-sort="popular">Обсуждаемые</button></div></div>
       <div class="article-grid" id="article-grid"><div class="loading-card"><span class="spinner"></span> Загружаем сборник…</div></div>
       <div class="empty-state hidden" id="empty-state"><span class="empty-icon">✳</span><h3>Здесь начинается история</h3><p>Пока статей нет. Поделитесь первой идеей со всеми.</p><button class="button primary" id="empty-create">Написать статью</button></div>
       <div class="load-note" id="load-note"></div>
     </section>
-    <section class="about" id="about"><div class="about-icon">✳</div><div><div class="eyebrow">ПРОСТОЕ МЕСТО ДЛЯ БОЛЬШИХ ИДЕЙ</div><h2>Ваш опыт может<br>кому-то помочь.</h2></div><p>Сборник статей — место, где знания принадлежат людям. Публикуйте инструкции, заметки и личный опыт, обсуждайте их в комментариях и находите ответы вместе.</p></section>
+    <section class="about" id="about"><div class="about-icon">✳</div><div><div class="eyebrow">О СБОРНИКЕ</div><h2>Есть чем поделиться?</h2></div><p>Пишите о том, в чём разбираетесь: публикуйте инструкции, наблюдения и личный опыт. Читатели смогут задать вопросы и обсудить статью в комментариях.</p></section>
   </main>
-  <footer><a class="brand footer-brand" href="#"><span class="brand-mark">с.</span><span>сборник<span class="brand-light">статей</span></span></a><span>Создано, чтобы знаниями делились.</span><a href="#articles">К статьям ↑</a></footer>
+  <footer><a class="brand footer-brand" href="#"><span class="brand-mark">с.</span><span>сборник<span class="brand-light">статей</span></span></a><span>Истории и знания от авторов сообщества</span><a href="#articles">К статьям ↑</a></footer>
   <div class="toast" id="toast" role="status"></div>
   <div class="modal-backdrop hidden" id="modal-backdrop"><section class="modal" id="modal" role="dialog" aria-modal="true"></section></div>
 </body>
