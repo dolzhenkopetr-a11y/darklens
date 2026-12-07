@@ -28,10 +28,13 @@
       <div class="hero-art" aria-hidden="true"><div class="orb"></div><div class="paper paper-back"></div><div class="paper paper-main"><div class="paper-tag">ИДЕИ И ЗАМЕТКИ</div><div class="paper-heading">Опытом<br>можно<br><i>делиться.</i></div><div class="paper-lines"><span></span><span></span><span></span></div><div class="paper-footer"><span>ИДЕИ · ОПЫТ · ЛЮДИ</span><b>✳</b></div></div><div class="floating-chip chip-one">✦ Свой голос</div><div class="floating-chip chip-two">✎ Новая мысль</div><div class="art-spark">✳</div></div>
     </section>
     <section class="collection" id="articles">
-      <div class="section-heading"><div><div class="eyebrow">БИБЛИОТЕКА СООБЩЕСТВА</div><h2>Свежие статьи<span class="period">.</span></h2><p>Мысли и открытия, которыми поделились читатели</p></div><button class="button outline create-inline" id="create-button"><span class="plus">＋</span> Создать статью</button></div>
-      <div class="filters"><div class="filter-tabs"><button class="filter-tab selected" data-sort="new">Недавние <span>↘</span></button><button class="filter-tab" data-sort="popular">Обсуждаемые</button></div></div>
+      <div class="section-heading"><div><div class="eyebrow">БИБЛИОТЕКА СООБЩЕСТВА</div><h2 id="collection-title">Свежие статьи<span class="period">.</span></h2><p id="collection-subtitle">Мысли и открытия, которыми поделились читатели</p></div><button class="button outline create-inline" id="create-button"><span class="plus">＋</span> Создать статью</button></div>
+      <div class="content-switches"><button class="content-switch selected" id="all-articles-tab">Все статьи</button><button class="content-switch hidden" id="bookmarks-tab">Закладки</button></div>
+      <div class="filters"><div class="filter-tabs"><button class="filter-tab selected" data-sort="new">Недавние <span>↘</span></button><button class="filter-tab" data-sort="popular">По лайкам</button></div></div>
+      <div class="category-row" id="category-row"></div>
+      <div class="tag-row" id="tag-row"></div>
       <div class="article-grid" id="article-grid"><div class="loading-card"><span class="spinner"></span> Загружаем сборник…</div></div>
-      <div class="empty-state hidden" id="empty-state"><span class="empty-icon">✳</span><h3>Здесь начинается история</h3><p>Пока статей нет. Поделитесь первой идеей со всеми.</p><button class="button primary" id="empty-create">Написать статью</button></div>
+      <div class="empty-state hidden" id="empty-state"><span class="empty-icon">✳</span><h3 id="empty-title">Здесь начинается история</h3><p id="empty-description">Пока статей нет. Поделитесь первой идеей со всеми.</p><button class="button primary" id="empty-create">Написать статью</button></div>
       <div class="load-note" id="load-note"></div>
     </section>
     <section class="about" id="about"><div class="about-icon">✳</div><div><div class="eyebrow">О СБОРНИКЕ</div><h2>Есть чем поделиться?</h2></div><p>Пишите о том, в чём разбираетесь: публикуйте инструкции, наблюдения и личный опыт. Читатели смогут задать вопросы и обсудить статью в комментариях.</p></section>
